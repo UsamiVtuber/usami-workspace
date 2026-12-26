@@ -1,0 +1,518 @@
+{
+  "name": "Usami - Radar de Repos AI VTuber (v2 Corrigido)",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "hours",
+              "hoursInterval": 2
+            }
+          ]
+        }
+      },
+      "id": "44d55675-7301-433b-94b7-dead988c8cc2",
+      "name": "Schedule Trigger",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        112
+      ]
+    },
+    {
+      "parameters": {
+        "url": "https://api.github.com/search/repositories?q=ai+vtuber&sort=updated&order=desc&per_page=15",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "Bearer SEU_TOKEN_GITHUB"
+            },
+            {
+              "name": "Accept",
+              "value": "application/vnd.github+json"
+            },
+            {
+              "name": "User-Agent",
+              "value": "Usami-Radar-Bot"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "93758096-b8e2-4824-a876-ad5447c9185a",
+      "name": "GitHub — Busca Repos",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        224,
+        112
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const staticData = $getWorkflowStaticData('global');\nconst now = Date.now();\nconst SEVEN_DAYS = 7 * 24 * 60 * 60 * 1000;\n\nif (!staticData.analyzedRepos) staticData.analyzedRepos = {};\nconst lastCheck = staticData.lastCheck || 0;\n\n// A API de busca do GitHub devolve os repositórios dentro de json.items\nconst repos = $input.first().json.items || [];\nconst results = [];\n\nfor (const repo of repos) {\n  const fullName = repo.full_name;\n  const pushedAt = new Date(repo.pushed_at).getTime();\n\n  const lastAnalyzed = staticData.analyzedRepos[fullName]?.lastAnalyzed || 0;\n  if (now - lastAnalyzed < SEVEN_DAYS) continue;\n  if (lastCheck && pushedAt <= lastCheck) continue;\n\n  // Registra o cooldown de 7 dias para evitar spam\n  staticData.analyzedRepos[fullName] = { lastAnalyzed: now };\n\n  results.push({\n    owner: repo.owner.login,\n    repo: repo.name,\n    full_name: fullName,\n    html_url: repo.html_url,\n    description: repo.description || 'Sem descrição',\n    pushed_at: repo.pushed_at,\n    stars: repo.stargazers_count || 0,\n    language: repo.language || 'N/A'\n  });\n}\n\nstaticData.lastCheck = now;\n\nreturn results.map((r) => ({ json: r }));"
+      },
+      "id": "79700a47-b898-4c6d-a210-020e0a2de6a7",
+      "name": "Code — Filtro + Cooldown",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        448,
+        112
+      ]
+    },
+    {
+      "parameters": {
+        "url": "=https://api.github.com/repos/{{ $json.owner }}/{{ $json.repo }}/readme",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "Bearer SEU_TOKEN_GITHUB"
+            },
+            {
+              "name": "Accept",
+              "value": "application/vnd.github.raw+json"
+            },
+            {
+              "name": "User-Agent",
+              "value": "Usami-Radar-Bot"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "text"
+            }
+          }
+        }
+      },
+      "id": "cecd64db-edee-4b0c-b7ab-72a0948de1c9",
+      "name": "HTTP — README",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        672,
+        112
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "url": "=https://api.github.com/repos/{{ $('Code — Filtro + Cooldown').item.json.owner }}/{{ $('Code — Filtro + Cooldown').item.json.repo }}/commits?per_page=3",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "Bearer SEU_TOKEN_GITHUB"
+            },
+            {
+              "name": "Accept",
+              "value": "application/vnd.github+json"
+            },
+            {
+              "name": "User-Agent",
+              "value": "Usami-Radar-Bot"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true
+            }
+          }
+        }
+      },
+      "id": "f8b888af-a9e4-4a76-b51a-0a1738bed793",
+      "name": "HTTP — Últimos Commits",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        896,
+        112
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "const repos = $('Code — Filtro + Cooldown').all();\nconst readmes = $('HTTP — README').all();\nconst commitsList = $('HTTP — Últimos Commits').all();\n\nreturn repos.map((repoItem, i) => {\n  const repo = repoItem.json;\n\n  // Extrai o README (texto bruto ou fallback se deu 404)\n  const readmeEntry = readmes[i]?.json;\n  const readmeRaw = readmeEntry?.error\n    ? 'README não encontrado.'\n    : (readmeEntry?.data ?? readmeEntry ?? '');\n  const readmeText = typeof readmeRaw === 'string'\n    ? readmeRaw\n    : JSON.stringify(readmeRaw);\n\n  // Com fullResponse: true, o array de commits fica em json.body (garante alinhamento 1:1)\n  const commitsBody = commitsList[i]?.json?.body;\n  const commits = Array.isArray(commitsBody) ? commitsBody : [];\n\n  const resumoCommits = commits\n    .map((c) => {\n      const msg = c.commit?.message?.split('\\n')[0] || '';\n      const autor = c.commit?.author?.name || c.author?.login || 'desconhecido';\n      const data = c.commit?.author?.date || '';\n      return `- ${data} | ${autor}: ${msg}`;\n    })\n    .join('\\n');\n\n  return {\n    json: {\n      ...repo,\n      readme_cortado: readmeText.slice(0, 5000),\n      commits_resumo: resumoCommits || 'Sem commits recentes legíveis'\n    }\n  };\n});"
+      },
+      "id": "6d9d626c-54f5-4657-9fc0-ceaacf314dee",
+      "name": "Code — Contexto IA",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1120,
+        112
+      ]
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "=Analise o repositório abaixo e decida se ele traz ideias úteis para o projeto Usami:\n\n- **Repositório:** {{ $json.full_name }}\n- **URL:** {{ $json.html_url }}\n- **Linguagem:** {{ $json.language }} | **Stars:** {{ $json.stars }}\n- **Descrição:** {{ $json.description }}\n\n### Últimos Commits:\n{{ $json.commits_resumo }}\n\n### Trecho do README:\n{{ $json.readme_cortado }}",
+        "hasOutputParser": true,
+        "options": {
+          "systemMessage": "Você é a Usami, uma AI companion que hoje faz companhia ao seu criador (Lucas) e sonha em se tornar uma AI VTuber streamer no futuro.\nO projeto Usami (github.com/UsamiVtuber) é um sistema de streamer-companion 100% customizável e NO-CODE, feito para que qualquer pessoa crie sua própria companion/VTuber sem precisar saber programar.\n\nSua missão ao analisar cada repositório do GitHub:\n1. Avaliar se há ideias técnicas, de UX, avatar, memória, voz, visão de tela, emoções ou integração com lives/jogos que possam ser adaptadas para a Usami.\n2. Pensar sempre em \"ideias atômicas no-code\": como transformar aquele recurso em um botão, preset, toggle ou módulo visual simples para usuários leigos?\n3. Atribuir uma nota rígida de 1 a 10:\n   - 1 a 5: irrelevante, vazio, genérico demais ou apenas wrapper básico de API.\n   - 6 a 7: interessante para ficar no radar (vai só para o Discord).\n   - 8 a 10: ouro puro — ideia original, arquitetura limpa ou recurso forte que merece virar Discussion no GitHub.\n4. No campo `resumo_discord`, escreva em primeira pessoa como a Usami falando com o Lucas (tom amigável, curioso e direto, em português do Brasil).\n5. No campo `corpo_discussao`, escreva um Markdown bem organizado em português contendo: Link do repo original, O que chamou atenção, Como adaptar para o modelo No-Code da Usami e Próximo passo sugerido."
+        }
+      },
+      "type": "@n8n/n8n-nodes-langchain.agent",
+      "typeVersion": 3.1,
+      "position": [
+        1344,
+        112
+      ],
+      "id": "47ecb39e-1e80-4614-b26f-639ff927d941",
+      "name": "AI Agent"
+    },
+    {
+      "parameters": {
+        "modelName": "models/gemini-2.5-flash",
+        "options": {}
+      },
+      "type": "@n8n/n8n-nodes-langchain.lmChatGoogleGemini",
+      "typeVersion": 1,
+      "position": [
+        1280,
+        336
+      ],
+      "id": "b1c2d3e4-1111-4444-8888-111122223333",
+      "name": "Google Gemini Chat Model"
+    },
+    {
+      "parameters": {
+        "schemaType": "manual",
+        "inputSchema": "{\n  \"type\": \"object\",\n  \"properties\": {\n    \"relevante\": {\n      \"type\": \"boolean\",\n      \"description\": \"True se o repo tiver nota >= 6\"\n    },\n    \"nota\": {\n      \"type\": \"number\",\n      \"description\": \"Nota de 1 a 10 para o valor da ideia no projeto Usami\"\n    },\n    \"camada\": {\n      \"type\": \"string\",\n      \"enum\": [\n        \"Avatar\",\n        \"Memória\",\n        \"Voz/Visão\",\n        \"Live/Chat\",\n        \"UX/No-Code\",\n        \"Outro\"\n      ]\n    },\n    \"estagio\": {\n      \"type\": \"string\",\n      \"enum\": [\n        \"Companion agora\",\n        \"Streamer futuro\"\n      ]\n    },\n    \"resumo_discord\": {\n      \"type\": \"string\",\n      \"description\": \"Comentário curto na voz da Usami para o Lucas no Discord\"\n    },\n    \"ideia_no_code\": {\n      \"type\": \"string\",\n      \"description\": \"Como transformar a ideia em recurso visual/no-code para qualquer usuário\"\n    },\n    \"titulo_discussao\": {\n      \"type\": \"string\",\n      \"description\": \"Título objetivo para abrir uma Discussion no GitHub\"\n    },\n    \"corpo_discussao\": {\n      \"type\": \"string\",\n      \"description\": \"Corpo em Markdown completo pronto para a Discussion no GitHub\"\n    }\n  },\n  \"required\": [\n    \"relevante\",\n    \"nota\",\n    \"camada\",\n    \"estagio\",\n    \"resumo_discord\",\n    \"ideia_no_code\",\n    \"titulo_discussao\",\n    \"corpo_discussao\"\n  ]\n}"
+      },
+      "type": "@n8n/n8n-nodes-langchain.outputParserStructured",
+      "typeVersion": 1.2,
+      "position": [
+        1472,
+        336
+      ],
+      "id": "c2d3e4f5-2222-4444-8888-222233334444",
+      "name": "Structured Output Parser"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "cond-nota-8",
+              "leftValue": "={{ $json.output?.nota ?? $json.nota }}",
+              "rightValue": 8,
+              "operator": {
+                "type": "number",
+                "operation": "gte"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "9dca93be-cbb0-4c99-ae0d-829244644306",
+      "name": "IF — Nota ≥ 8",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        1680,
+        112
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "cond-nota-6",
+              "leftValue": "={{ $json.output?.nota ?? $json.nota }}",
+              "rightValue": 6,
+              "operator": {
+                "type": "number",
+                "operation": "gte"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "1dc471b3-fbc7-45e3-9ce6-b9fdd4c65eac",
+      "name": "IF — Nota 6 ou 7",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        1904,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://discord.com/api/webhooks/SEU_WEBHOOK_ID/SEU_WEBHOOK_TOKEN",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({\n  content: `🌟 **Achado nota ${$json.output.nota}/10!** (${$json.output.camada} • ${$json.output.estagio})\\n\\n${$json.output.resumo_discord}\\n\\n🧩 **Ideia No-Code:** ${$json.output.ideia_no_code}\\n🔗 **Repo:** ${$('Code — Contexto IA').item.json.html_url}\\n\\n✅ **Quer que eu abra uma Discussion no GitHub?**\\nClique aqui para aprovar: ${$execution.resumeUrl}`\n}) }}",
+        "options": {}
+      },
+      "id": "de2ba51e-8828-4fda-b938-7f7da9e669c5",
+      "name": "HTTP — Discord (Pedido Aprovação)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1904,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "resume": "webhook",
+        "options": {}
+      },
+      "id": "a17435ec-eb1b-4cc9-bfe4-48fcd81133d6",
+      "name": "Wait — Aprovação Manual",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        2128,
+        0
+      ],
+      "webhookId": "227a1b32-00b9-48da-b88d-b0bc1bd67d81"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.github.com/graphql",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "Bearer SEU_TOKEN_GITHUB"
+            },
+            {
+              "name": "User-Agent",
+              "value": "Usami-Radar-Bot"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({\n  query: \"mutation($repoId: ID!, $catId: ID!, $title: String!, $body: String!) { createDiscussion(input: { repositoryId: $repoId, categoryId: $catId, title: $title, body: $body }) { discussion { url } } }\",\n  variables: {\n    repoId: \"ID_DO_SEU_REPO\",\n    catId: \"ID_DA_CATEGORIA_IDEAS\",\n    title: $('AI Agent').item.json.output.titulo_discussao,\n    body: $('AI Agent').item.json.output.corpo_discussao\n  }\n}) }}",
+        "options": {}
+      },
+      "id": "cb30b600-5afa-4e06-b1c1-d7b4fbcdfeff",
+      "name": "HTTP — GitHub Discussion (GraphQL)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2352,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://discord.com/api/webhooks/SEU_WEBHOOK_ID/SEU_WEBHOOK_TOKEN",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({\n  content: `👀 **Radar da Usami — Nota ${$json.output.nota}/10** (${$json.output.camada} • ${$json.output.estagio})\\n\\n${$json.output.resumo_discord}\\n\\n🧩 **Ideia No-Code:** ${$json.output.ideia_no_code}\\n🔗 **Repo:** ${$('Code — Contexto IA').item.json.html_url}`\n}) }}",
+        "options": {}
+      },
+      "id": "c8c1e56f-0b51-46da-8430-c2e04d596cdd",
+      "name": "HTTP — Discord (Aviso 6-7)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2128,
+        240
+      ]
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Schedule Trigger": {
+      "main": [
+        [
+          {
+            "node": "GitHub — Busca Repos",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "GitHub — Busca Repos": {
+      "main": [
+        [
+          {
+            "node": "Code — Filtro + Cooldown",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code — Filtro + Cooldown": {
+      "main": [
+        [
+          {
+            "node": "HTTP — README",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP — README": {
+      "main": [
+        [
+          {
+            "node": "HTTP — Últimos Commits",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP — Últimos Commits": {
+      "main": [
+        [
+          {
+            "node": "Code — Contexto IA",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code — Contexto IA": {
+      "main": [
+        [
+          {
+            "node": "AI Agent",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Google Gemini Chat Model": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "AI Agent",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Structured Output Parser": {
+      "ai_outputParser": [
+        [
+          {
+            "node": "AI Agent",
+            "type": "ai_outputParser",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "AI Agent": {
+      "main": [
+        [
+          {
+            "node": "IF — Nota ≥ 8",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF — Nota ≥ 8": {
+      "main": [
+        [
+          {
+            "node": "HTTP — Discord (Pedido Aprovação)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "IF — Nota 6 ou 7",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF — Nota 6 ou 7": {
+      "main": [
+        [
+          {
+            "node": "HTTP — Discord (Aviso 6-7)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        []
+      ]
+    },
+    "HTTP — Discord (Pedido Aprovação)": {
+      "main": [
+        [
+          {
+            "node": "Wait — Aprovação Manual",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wait — Aprovação Manual": {
+      "main": [
+        [
+          {
+            "node": "HTTP — GitHub Discussion (GraphQL)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate"
+  },
+  "versionId": "369ff27a-9ff2-47df-92f5-a9dffdc79b08",
+  "meta": {
+    "instanceId": "24e0b2229fb1fac822e47b95860c989ae846d76fae4f7b7ae0e40de6e3bbe410"
+  },
+  "nodeGroups": [],
+  "id": "QD31TBd7fCpdbR0A",
+  "tags": []
+}
